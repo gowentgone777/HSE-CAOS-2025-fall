@@ -1,7 +1,12 @@
 #include "reverse-list.hpp"
-#include <unused.hpp>  // TODO: remove before flight.
+#include <utility>
 
 ListNode* Reverse(ListNode* node) {
-    UNUSED(node);  // TODO: remove before flight.
-    return nullptr;  // TODO: remove before flight.
+    ListNode* tail = nullptr;
+    ListNode* current = node;
+    while (current != nullptr) {
+        std::swap(current->next, tail);
+        std::swap(tail, current);
+    }
+    return tail;
 }
