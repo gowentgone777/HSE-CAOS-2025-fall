@@ -63,7 +63,7 @@ int main() {
         if (!*ptr) {
             break;
         }
-        unsigned long long n = strtoull(start, nullptr, 16);
+        unsigned long long n = strtoull(start, &ptr, 16);
         if (n > MAXI) {
             break;
         }
