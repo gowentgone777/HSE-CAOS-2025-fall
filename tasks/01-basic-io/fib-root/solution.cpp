@@ -1,11 +1,7 @@
-#include <cctype>
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <sstream>
-#include <string>
 #include <unistd.h>
 
 const int64_t MAXI = std::numeric_limits<int64_t>::max();
