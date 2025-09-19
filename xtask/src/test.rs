@@ -335,13 +335,30 @@ impl TestContext {
 
         let bin = args.first().context("no cmd was given")?;
 
-        let cmd = CommandBuilder::new(bin)
-            .args(&args[1..])
-            // TODO: Move to config
-            .inherit_envs(["PATH", "USER", "HOME", "TERM"])
-            .with_limits(self.repo_config.default_limits)
-            .with_rw_mount(&*self.repo_root)
-            .with_cwd(self.task_context.full_path());
+        let cmd = {
+            let mut limits = self.repo_config.default_limits;
+            let memory_multiplier = match profile {
+                // https://clang.llvm.org/docs/AddressSanitizer.html#limitations
+                BuildProfile::ASan => 3,
+                // https://releases.llvm.org/18.1.7/tools/clang/docs/ThreadSanitizer.html#introduction
+                BuildProfile::TSan => 9,
+                _ => 1,
+            };
+            if memory_multiplier != 1 {
+                debug!(
+                    "Increasing memory limit {memory_multiplier} times because build type is {profile:?}"
+                );
+                limits.memory = limits.memory.map(|m| m * memory_multiplier);
+            }
+
+            CommandBuilder::new(bin)
+                .args(&args[1..])
+                // TODO: Move to config
+                .inherit_envs(["PATH", "USER", "HOME", "TERM"])
+                .with_limits(limits)
+                .with_rw_mount(&*self.repo_root)
+                .with_cwd(self.task_context.full_path())
+        };
 
         self.cmd_runner.status(&cmd)?.exit_ok()?;
 
