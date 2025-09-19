@@ -2,11 +2,10 @@
 
 #include <utility>
 
-#include <unused.hpp>  // TODO: remove before flight.
+#include <unused.hpp>
 
 class List {
   public:
-    // Non-copyable
     List(const List&) = delete;
     List& operator=(const List&) = delete;
 
@@ -20,7 +19,7 @@ class List {
         return *this;
     }
 
-    List() {
+    List() : tail(nullptr), head(nullptr) {
     }
 
     ~List() {
@@ -28,42 +27,82 @@ class List {
     }
 
     void PushBack(int value) {
-        UNUSED(value);  // TODO: remove before flight.
+        Node* node = new Node();
+        node->val = value;
+        node->next = nullptr;
+        node->prev = tail;
+
+        if (head == nullptr) {
+            head = tail = node;
+        } else {
+            tail->next = node;
+            tail = node;
+        }
     }
 
     void PushFront(int value) {
-        UNUSED(value);  // TODO: remove before flight.
+        Node* node = new Node();
+        node->val = value;
+        node->next = head;
+        node->prev = nullptr;
+
+        if (head == nullptr) {
+            head = tail = node;
+        } else {
+            head->prev = node;
+            head = node;
+        }
     }
 
     void PopBack() {
-        // TODO: your code here.
+        if (tail == nullptr) {
+            return;
+        }
+        Node* tmp = tail;
+        tail = tail->prev;
+        if (tail == nullptr) {
+            tail = head = nullptr;
+        } else {
+            tail->next = nullptr;
+        }
+        delete tmp;
     }
 
     void PopFront() {
-        // TODO: your code here.
+        if (head == nullptr) {
+            return;
+        }
+        Node* tmp = head;
+        head = head->next;
+        if (head == nullptr) {
+            tail = head = nullptr;
+        } else {
+            head->prev = nullptr;
+        }
+        delete tmp;
     }
 
     int& Back() {
-        // TODO: your code here.
-        throw "TODO";
+        return tail->val;
     }
 
     int& Front() {
-        // TODO: your code here.
-        throw "TODO";
+        return head->val;
     }
 
     bool IsEmpty() const {
-        // TODO: your code here.
-        throw "TODO";
+        return head == nullptr;
     }
 
     void Swap(List& other) {
-        UNUSED(other);  // TODO: remove before flight.
+        std::swap(tail, other.tail);
+        std::swap(head, other.head);
     }
 
     void Clear() {
-        // TODO: your code here.
+        while (tail != nullptr) {
+            PopFront();
+        }
     }
 
     // https://en.cppreference.com/w/cpp/container/list/splice
@@ -72,14 +111,35 @@ class List {
     // l1.Splice({4, 5, 6});
     // l1 == {1, 2, 3, 4, 5, 6};
     void Splice(List& other) {
-        UNUSED(other);  // TODO: remove before flight.
+        if (IsEmpty()) {
+            Swap(other);
+            return;
+        } else if (other.IsEmpty()) {
+            return;
+        }
+        tail->next = other.head;
+        other.head->prev = tail;
+        tail = other.tail;
+        other.head = nullptr;
+        other.tail = nullptr;
     }
 
     template <class F>
     void ForEachElement(F&& f) const {
-        UNUSED(f);  // TODO: remove before flight.
+        Node* basic = head;
+        while (basic != nullptr) {
+            f(basic->val);
+            basic = basic->next;
+        }
     }
 
   private:
-    // TODO: your code here.
+    struct Node {
+        int val;
+        Node* next;
+        Node* prev;
+    };
+
+    Node* tail;
+    Node* head;
 };
