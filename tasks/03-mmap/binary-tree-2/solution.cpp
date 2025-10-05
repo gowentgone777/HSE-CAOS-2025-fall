@@ -28,6 +28,9 @@ void reverse_tree(struct Node* node, int32_t in) {
 }
 
 int main(int argc, char* argv[]) {
+    if (argc < 2) {
+        return -2;
+    }
 
     int fd = open(argv[1], O_RDWR);
     if (fd == -1) {
@@ -42,7 +45,7 @@ int main(int argc, char* argv[]) {
     int input_size = st.st_size;
 
     struct Node* filename =
-        mmap(NULL, input_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+        static_cast<Node*>(mmap(NULL, input_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0));
     if (filename == MAP_FAILED) {
         perror("mmap");
         exit(1);
