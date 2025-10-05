@@ -30,12 +30,11 @@ struct AllocatorState {
         if (page == MAP_FAILED) {
             return nullptr;
         }
-        tmp = reinterpret_cast<int8_t*>(page);
-        tmp_page = kPageSize - kBlockSize;
-        void* block = tmp;
-        tmp = reinterpret_cast<char*>(tmp) + kBlockSize;
 
-        return block;
+        tmp_page = kPageSize - kBlockSize;
+        tmp = reinterpret_cast<char*>(page) + kBlockSize;
+
+        return page;
     }
 
     void Deallocate(void* ptr) {
