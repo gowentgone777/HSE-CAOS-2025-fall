@@ -24,7 +24,7 @@ struct AllocatorState {
         if (page == MAP_FAILED) {
             return nullptr;
         }
-        tmp = reinterpret_cast<char*>(page);
+        tmp = static_cast<char*>(page);
         tmp_page = kPageSize - kBlockSize;
         void* block = tmp;
         tmp = reinterpret_cast<char*>(tmp) + kBlockSize;
