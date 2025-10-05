@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     ffi::{OsStr, OsString},
-    fs,
+    fs, iter,
     path::{Path, PathBuf},
     process,
     rc::Rc,
@@ -115,7 +115,7 @@ impl RepoConfig {
             manytask_course_name: "hse-caos-2025",
             default_limits: CommandLimits {
                 procs: Some(10),
-                memory: Some(256 << 20),
+                memory_mb: Some(256),
                 wall_time_sec: Some(10),
                 cpu_ms_per_sec: Some(3000),
             },
@@ -213,6 +213,10 @@ impl TestContext {
     fn build_target(&self, target: &str, profile: BuildProfile) -> Result<PathBuf> {
         let build_dir = self.repo_root.join(profile.build_dir());
         if !build_dir.exists() {
+            debug!(
+                "Build directory {} doesn't exist, creating",
+                build_dir.display()
+            );
             fs::create_dir(&build_dir)
                 .with_context(|| format!("failed to create {}", build_dir.display()))?;
             self.run_cmake(&build_dir, profile, false)?;
@@ -313,7 +317,7 @@ impl TestContext {
 
                 let processor = processors
                     .get(processor)
-                    .with_context(|| format!("processor {} not found", processor))?;
+                    .with_context(|| format!("processor \"{}\" not found", processor))?;
                 processor(self, profile, arg).map(Cow::from)
             };
             f
@@ -336,7 +340,7 @@ impl TestContext {
         let bin = args.first().context("no cmd was given")?;
 
         let cmd = {
-            let mut limits = self.repo_config.default_limits;
+            let mut limits = self.repo_config.default_limits.update_with(cfg.limits);
             let memory_multiplier = match profile {
                 // https://clang.llvm.org/docs/AddressSanitizer.html#limitations
                 BuildProfile::ASan => 3,
@@ -348,13 +352,14 @@ impl TestContext {
                 debug!(
                     "Increasing memory limit {memory_multiplier} times because build type is {profile:?}"
                 );
-                limits.memory = limits.memory.map(|m| m * memory_multiplier);
+                limits.memory_mb = limits.memory_mb.map(|m| m * memory_multiplier);
             }
 
             CommandBuilder::new(bin)
                 .args(&args[1..])
                 // TODO: Move to config
                 .inherit_envs(["PATH", "USER", "HOME", "TERM"])
+                .with_envs(cfg.extra_env.iter())
                 .with_limits(limits)
                 .with_rw_mount(&*self.repo_root)
                 .with_cwd(self.task_context.full_path())
@@ -373,6 +378,12 @@ impl TestContext {
     }
 
     fn report_score(&self, cfg: &ReportScore) -> Result<()> {
+        if self.args.build_only {
+            debug!(
+                "Build-only mode, score for task {} is not reported",
+                cfg.task
+            );
+        }
         let client = if let Some(ref client) = self.manytask_client {
             client
         } else {
@@ -419,11 +430,11 @@ impl TestContext {
     ) -> Result<Vec<Snippet<'a, Annotation<'a>>>> {
         const ERROR_CTX: usize = 1;
 
-        let line_starts = text.lines().scan(0, |state, line| {
-            *state += line.len() + 1;
-            Some(*state)
-        });
-        let line_starts = std::iter::once(0).chain(line_starts).collect::<Vec<_>>();
+        let line_ends = text.match_indices('\n').map(|(i, _m)| i);
+        let line_starts = iter::once(0)
+            .chain(line_ends)
+            .chain(iter::once(text.len()))
+            .collect::<Vec<_>>();
 
         let line_count = line_starts.len() - 1;
 
@@ -470,7 +481,7 @@ impl TestContext {
                     .to_str_logged()?;
 
                 let mut snip = Snippet::source(snippet_str)
-                    .line_start(first_line + 1)
+                    .line_start(first_line)
                     .path(local_path)
                     .annotation(AnnotationKind::Primary.span(local_span.clone()));
                 snip = snip.annotation(AnnotationKind::Context.span(local_span).label(hint));

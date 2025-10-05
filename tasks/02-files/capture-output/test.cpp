@@ -1,9 +1,9 @@
 #include "capture.hpp"
 
 #include <distributions.hpp>
-#include <fd_guard.hpp>
+#include <fd-guard.hpp>
 #include <overload.hpp>
-#include <rlim_guard.hpp>
+#include <rlim-guard.hpp>
 
 #include <catch2/catch_get_random_seed.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -12,11 +12,9 @@
 #include <iostream>
 #include <random>
 
-#define CHECK_GUARD(guard)                                                     \
-    do {                                                                       \
-        auto check = guard.TestDescriptorsState();                             \
-        CHECK(check);                                                          \
-    } while (false)
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 void Flush() {
     std::cout.flush();
@@ -38,13 +36,20 @@ void ResetCinState() {
     std::clearerr(stdin);
 }
 
+static constexpr size_t kPipeSize = 4 << 10;
+
 TEST_CASE("CheckPipeCapacity") {
     INFO("This is an internal assertion, please report if it fails");
     int fds[2];
     int r = pipe(fds);
     REQUIRE(r != -1);
     int cap = fcntl(fds[0], F_GETPIPE_SZ);
-    REQUIRE(cap >= (4 << 10));
+    {
+        int err = errno;
+        INFO("Errno is " << err);
+        REQUIRE(cap != -1);
+    }
+    REQUIRE(static_cast<size_t>(cap) >= kPipeSize);
     close(fds[0]);
     close(fds[1]);
 }
@@ -61,7 +66,7 @@ TEST_CASE("JustWorks") {
         CHECK(out == "");
         CHECK(err == "");
         CHECK(runs == 1);
-        CHECK_GUARD(guard);
+        CHECK(guard.TestDescriptorsState());
     }
 
     SECTION("Output") {
@@ -77,7 +82,7 @@ TEST_CASE("JustWorks") {
         auto [out, err] = std::get<0>(std::move(result));
         CHECK(out == "Aba");
         CHECK(err == "Caba");
-        CHECK_GUARD(guard);
+        CHECK(guard.TestDescriptorsState());
     }
 
     SECTION("Input+Output") {
@@ -102,7 +107,7 @@ TEST_CASE("JustWorks") {
         auto [out, err] = std::get<0>(std::move(result));
         CHECK(out == "1 3 ");
         CHECK(err == "2 ");
-        CHECK_GUARD(guard);
+        CHECK(guard.TestDescriptorsState());
     }
 }
 
@@ -129,13 +134,13 @@ TEST_CASE("EOF") {
     auto [out, err] = std::get<0>(std::move(result));
     CHECK(out == "1357");
     CHECK(err == "2468");
-    CHECK_GUARD(guard);
+    CHECK(guard.TestDescriptorsState());
 }
 
 TEST_CASE("HugeIO") {
     FileDescriptorsGuard guard;
 
-    static constexpr size_t kBufSize = 4 << 10;
+    static constexpr size_t kBufSize = kPipeSize;
     std::mt19937 rng(Catch::getSeed());
 
     auto inp = GenerateStr(rng, kBufSize);
@@ -164,29 +169,32 @@ TEST_CASE("HugeIO") {
     auto [out, err] = std::get<0>(std::move(result));
     CHECK(out == my_out);
     CHECK(err == my_err);
-    CHECK_GUARD(guard);
+    CHECK(guard.TestDescriptorsState());
 }
 
 TEST_CASE("ErrorRecovery") {
-    static constexpr int kBaseFdCount = 6;  // 3 from the guard
-
     std::mt19937 rng(Catch::getSeed());
 
     FileDescriptorsGuard guard;
+    constexpr auto base_fd_count = 3;
 
-    for (int i = 0; i <= 10; ++i) {
-        RLimGuard files_guard(RLIMIT_NOFILE, kBaseFdCount + i);
+    for (size_t i = 0; i <= 10; ++i) {
+        INFO("i = " << i);
+
         auto out = GenerateStr(rng, 10);
         auto err = GenerateStr(rng, 10);
         auto inp = GenerateStr(rng, 10);
 
         Flush();
-        auto result = CaptureOutput(
-            [&] {
-                (std::cout << out).flush();
-                std::cerr << err;
-            },
-            inp);
+        auto result = [&] {
+            RLimGuard files_guard(RLIMIT_NOFILE, base_fd_count + i);
+            return CaptureOutput(
+                [&] {
+                    (std::cout << out).flush();
+                    std::cerr << err;
+                },
+                inp);
+        }();
 
         if (i < 2) {
             REQUIRE(result.index() == 1);
@@ -208,7 +216,7 @@ TEST_CASE("ErrorRecovery") {
                    },
                    std::move(result));
 
-        CHECK_GUARD(guard);
+        CHECK(guard.TestDescriptorsState());
     }
 }
 
