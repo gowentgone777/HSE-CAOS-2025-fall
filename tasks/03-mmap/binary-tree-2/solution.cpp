@@ -44,8 +44,8 @@ int main(int argc, char* argv[]) {
     }
     int input_size = st.st_size;
 
-    struct Node* filename =
-        static_cast<Node*>(mmap(NULL, input_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0));
+    struct Node* filename = static_cast<Node*>(
+        mmap(NULL, input_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0));
     if (filename == MAP_FAILED) {
         perror("mmap");
         exit(1);
