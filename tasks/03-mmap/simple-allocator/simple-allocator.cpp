@@ -1,5 +1,6 @@
 #include "simple-allocator.hpp"
 
+#include <sys/mman.h>
 #include <syscalls.hpp>
 
 #include <cstddef>
@@ -8,16 +9,37 @@
 struct AllocatorState {
     static constexpr size_t kBlockSize = 16;
     static constexpr size_t kPageSize = 1 << 12;
+    void *head, *tmp;
+    size_t tmp_page;
 
     void* Allocate16() {
-        return nullptr;  // TODO: remove before flight.
+        if (head != nullptr) {
+            void* block = head;
+            head = *reinterpret_cast<void**>(head);
+            return block;
+        }
+
+        void* page = MMap(NULL, kPageSize, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page == MAP_FAILED) {
+            return nullptr;
+        }
+        tmp = reinterpret_cast<char*>(page);
+        tmp_page = kPageSize - kBlockSize;
+        void* block = tmp;
+        tmp = reinterpret_cast<char*>(tmp) + kBlockSize;
+
+        return block;
     }
 
     void Deallocate(void* ptr) {
-        (void)ptr;  // TODO: remove before flight.
-    }
+        if (ptr == nullptr) {
+            return;
+        }
 
-    // TODO: your code here.
+        *reinterpret_cast<void**>(ptr) = head;
+        head = ptr;
+    }
 };
 
 static AllocatorState allocator_state_;
