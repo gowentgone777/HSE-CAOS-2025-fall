@@ -13,11 +13,11 @@ struct Node {
 };
 struct stat st;
 
-void reverse_tree(struct Node *node, int32_t in) {
+void reverse_tree(struct Node* node, int32_t in) {
     if (in == -1) {
         return;
     }
-    const struct Node *n = &node[in];
+    const struct Node* n = &node[in];
     if (n->right_idx > 0) {
         reverse_tree(node, n->right_idx);
     }
@@ -27,7 +27,7 @@ void reverse_tree(struct Node *node, int32_t in) {
     }
 }
 
-int main(int argc, char *argv[]) {
+int main(int argc, char* argv[]) {
 
     int fd = open(argv[1], O_RDWR);
     if (fd == -1) {
@@ -41,7 +41,7 @@ int main(int argc, char *argv[]) {
     }
     int input_size = st.st_size;
 
-    struct Node *filename =
+    struct Node* filename =
         mmap(NULL, input_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
     if (filename == MAP_FAILED) {
         perror("mmap");
