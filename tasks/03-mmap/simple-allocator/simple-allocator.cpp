@@ -20,7 +20,7 @@ struct AllocatorState {
         }
         if (tmp_page >= kBlockSize) {
             void* block = tmp;
-            tmp = reinterpret_cast<char*>(tmp) + kBlockSize;
+            tmp = reinterpret_cast<int8_t*>(tmp) + kBlockSize;
             tmp_page -= kBlockSize;
 
             return block;
@@ -30,7 +30,7 @@ struct AllocatorState {
         if (page == MAP_FAILED) {
             return nullptr;
         }
-        tmp = reinterpret_cast<char*>(page);
+        tmp = reinterpret_cast<int8_t*>(page);
         tmp_page = kPageSize - kBlockSize;
         void* block = tmp;
         tmp = reinterpret_cast<char*>(tmp) + kBlockSize;
