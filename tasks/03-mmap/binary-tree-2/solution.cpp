@@ -1,5 +1,5 @@
-#include <cstdint>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -11,7 +11,6 @@ struct Node {
     int32_t left_idx;
     int32_t right_idx;
 };
-struct stat st;
 
 void reverse_tree(struct Node* node, int32_t in) {
     if (in == -1) {
@@ -28,6 +27,7 @@ void reverse_tree(struct Node* node, int32_t in) {
 }
 
 int main(int argc, char* argv[]) {
+
     if (argc < 2) {
         return -2;
     }
@@ -37,6 +37,7 @@ int main(int argc, char* argv[]) {
         perror("can't open");
         exit(1);
     }
+    struct stat st;
 
     if (fstat(fd, &st) == -1) {
         close(fd);
