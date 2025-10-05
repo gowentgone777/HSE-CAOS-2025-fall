@@ -18,13 +18,19 @@ struct AllocatorState {
             head = *reinterpret_cast<void**>(head);
             return block;
         }
+        if (tmp_page >= kBlockSize) {
+            void* block = tmp;
+            tmp = reinterpret_cast<char*>(tmp) + kBlockSize;
+            tmp_page -= kBlockSize;
 
+            return block;
+        }
         void* page = MMap(NULL, kPageSize, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (page == MAP_FAILED) {
             return nullptr;
         }
-        tmp = static_cast<char*>(page);
+        tmp = reinterpret_cast<char*>(page);
         tmp_page = kPageSize - kBlockSize;
         void* block = tmp;
         tmp = reinterpret_cast<char*>(tmp) + kBlockSize;
