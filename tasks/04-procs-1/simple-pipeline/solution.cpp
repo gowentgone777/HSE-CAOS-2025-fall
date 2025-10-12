@@ -35,9 +35,8 @@ int main(int argc, char* argv[]) {
     close(pipefd[1]);
 
     int status;
-    waitpid(pid1, &status, 1);
-    waitpid(pid2, &status, 1);
-    wait(&status);
+    waitpid(pid1, &status, 0);
+    waitpid(pid2, &status, 0);
 
     return 0;
 }
