@@ -1,6 +1,4 @@
 #include <iostream>
-#include <stdint.h>
-#include <stdio.h>
 
 enum utf_fmt {
     BYTE_2 = 0xE0,
