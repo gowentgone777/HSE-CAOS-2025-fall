@@ -10,17 +10,15 @@ use std::{
 
 use crate::{
     command::{CommandBuilder, CommandLimits, CommandRunner, NSJailRunner, NativeCommandRunner},
-    task::ReportScore,
-    util::{CmdExt, ManytaskClient, PathExt},
-};
-use crate::{
     task::{
-        BuildProfile, ForbiddenPatterns, ForbiddenPatternsGroup, RunCmd, TaskContext, TestStep,
+        BuildProfile, ForbiddenPatterns, ForbiddenPatternsGroup, ReportScore, RunCmd, TaskContext,
+        TestStep,
     },
-    util::ClangFmtRunner,
+    util::{ClangFmtRunner, CommandRunnerExt, ManytaskClient, PathExt},
 };
 use annotate_snippets::{Annotation, AnnotationKind, Group, Level, Renderer, Snippet, renderer};
 use anyhow::{Context, Result, bail};
+use chrono::DateTime;
 use clap::Parser;
 use derivative::Derivative;
 use gix::{self, Repository};
@@ -150,6 +148,9 @@ struct TestContext {
 }
 
 impl TestContext {
+    const INHERIT_VARS: [&str; 4] = ["PATH", "USER", "HOME", "TERM"];
+    const BUILD_TMPFS_SIZE: usize = 1 << 30; // 1 GiB
+
     fn new(args: TestArgs) -> Result<Self> {
         let repo = gix::discover(".")?;
 
@@ -197,17 +198,23 @@ impl TestContext {
         profile: BuildProfile,
         fresh: bool,
     ) -> Result<process::ExitStatus> {
-        let mut cmd = process::Command::new("cmake");
+        let mut cmd = CommandBuilder::new("cmake")
+            .inherit_envs(Self::INHERIT_VARS)
+            .inherit_envs(["CXX", "CC"]);
         if fresh {
-            cmd.arg("--fresh");
+            cmd = cmd.arg("--fresh");
         }
-        cmd.arg(format!("-DCMAKE_BUILD_TYPE={}", profile.cmake_build_type()))
+        cmd = cmd
+            .arg(format!("-DCMAKE_BUILD_TYPE={}", profile.cmake_build_type()))
             .arg("-B")
             .arg(build_dir)
             .arg("-S")
-            .arg(self.repo_root.as_ref());
+            .arg(self.repo_root.as_ref())
+            .with_rw_mount(&*self.repo_root)
+            .with_default_tmpfs_size(Self::BUILD_TMPFS_SIZE)
+            .with_cwd(&*self.repo_root);
         debug!("Running cmake: {cmd:?}");
-        cmd.status_logged()
+        self.cmd_runner.status_logged(&cmd)
     }
 
     fn build_target(&self, target: &str, profile: BuildProfile) -> Result<PathBuf> {
@@ -224,16 +231,20 @@ impl TestContext {
 
         let cpus_str = format!("{}", num_cpus::get());
         let build = || {
-            let mut build_cmd = process::Command::new("cmake");
-            build_cmd
+            let build_cmd = CommandBuilder::new("cmake")
+                .inherit_envs(Self::INHERIT_VARS)
+                .inherit_envs(["CXX", "CC"])
                 .arg("--build")
                 .arg(&build_dir)
                 .arg("--target")
                 .arg(target)
                 .arg("-j")
-                .arg(&cpus_str);
+                .arg(&cpus_str)
+                .with_rw_mount(&*self.repo_root)
+                .with_default_tmpfs_size(Self::BUILD_TMPFS_SIZE)
+                .with_cwd(&*self.repo_root);
             debug!("Running build: {build_cmd:?}");
-            build_cmd.status_logged()
+            self.cmd_runner.status_logged(&build_cmd)
         };
 
         let target_path = build_dir.join(target);
@@ -358,10 +369,11 @@ impl TestContext {
             CommandBuilder::new(bin)
                 .args(&args[1..])
                 // TODO: Move to config
-                .inherit_envs(["PATH", "USER", "HOME", "TERM"])
+                .inherit_envs(Self::INHERIT_VARS)
                 .with_envs(cfg.extra_env.iter())
                 .with_limits(limits)
-                .with_rw_mount(&*self.repo_root)
+                .with_ro_mount(&*self.repo_root)
+                .with_rw_mount(self.task_context.full_path())
                 .with_cwd(self.task_context.full_path())
         };
 
@@ -383,6 +395,7 @@ impl TestContext {
                 "Build-only mode, score for task {} is not reported",
                 cfg.task
             );
+            return Ok(());
         }
         let client = if let Some(ref client) = self.manytask_client {
             client
@@ -401,12 +414,19 @@ impl TestContext {
             return Ok(());
         };
 
+        const COMMIT_TS_VAR: &str = "CI_PIPELINE_CREATED_AT";
+        let commit_time =
+            std::env::var(COMMIT_TS_VAR).with_context(|| format!("no {COMMIT_TS_VAR} variable"))?;
+        let commit_ts = DateTime::parse_from_rfc3339(&commit_time)
+            .with_context(|| format!("failed to parse {commit_time}"))?;
+
         info!("Reporting score for user {user}");
 
         client.report_score_with_retries(
             self.repo_config.manytask_course_name,
             &user,
             &cfg.task,
+            commit_ts,
         )?;
 
         Ok(())
@@ -552,7 +572,25 @@ impl TestContext {
 
         let fmt_runner = self.repo_config.get_tool_path("clang-fmt-runner")?;
 
-        ClangFmtRunner::new(Rc::clone(&self.repo_root), fmt_runner)?.check(solution_files.iter())
+        fn check_extension(p: &Path) -> bool {
+            let e = if let Some(e) = p.extension() {
+                e
+            } else {
+                return false;
+            };
+            ["c", "cpp", "h", "hpp"]
+                .into_iter()
+                .any(|ext| OsStr::new(ext) == e)
+        }
+
+        let files_iter = solution_files.iter().filter(|p| check_extension(p));
+
+        if files_iter.clone().count() == 0 {
+            return Ok(());
+        }
+
+        ClangFmtRunner::new(Rc::clone(&self.repo_root), fmt_runner)?
+            .check(&*self.cmd_runner, files_iter)
     }
 }
 

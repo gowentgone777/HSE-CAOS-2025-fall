@@ -10,14 +10,26 @@
 
 #include <utility>
 
+void Use(void* ptr, size_t size, PCGRandom& rng) {
+    auto ptr_u64 = reinterpret_cast<uint64_t*>(ptr);
+    size_t chunks = size / sizeof(*ptr_u64);
+    for (size_t i = 0; i < chunks; ++i) {
+        ptr_u64[i] = rng.Generate64();
+    }
+
+    ptr = ptr_u64 + chunks;
+    auto leftover = size - chunks * sizeof(*ptr_u64);
+    for (size_t i = 0; i < leftover; ++i) {
+        reinterpret_cast<char*>(ptr)[i] = rng();
+    }
+}
+
 #define ASSERT_ALLOC(ptr, size, rng)                                           \
     do {                                                                       \
         ASSERT(ptr != nullptr);                                                \
-        for (size_t i = 0; i < size; ++i) {                                    \
-            reinterpret_cast<char*>(ptr)[i] = rng();                           \
-        }                                                                      \
         ASSERT(reinterpret_cast<uintptr_t>(ptr) % 16 == 0,                     \
                "Block is not aligned properly");                               \
+        Use(ptr, size, rng);                                                   \
     } while (false)
 
 void TestWorks(PCGRandom& rng) {
@@ -135,7 +147,7 @@ void TestRepeatedAllocations(PCGRandom& rng) {
             pool[j] = ptr;
         }
 
-        Shuffle(pool, pool + kPoolSize, rng);
+        nostd::Shuffle(pool, pool + kPoolSize, rng);
 
         for (size_t j = 0; j < kPoolSize; ++j) {
             Deallocate(pool[j]);
@@ -185,7 +197,7 @@ struct TreeGenerator {
         if (rng() % LargeChildChance == 0 && large_cnt_remaining > 0) {
             --large_cnt_remaining;
             node.children.Resize(2048);
-            Shuffle(node.children.begin(), node.children.end(), rng);
+            nostd::Shuffle(node.children.begin(), node.children.end(), rng);
         }
 
         return node;
@@ -193,7 +205,7 @@ struct TreeGenerator {
 };
 
 void DeleteTree(TreeNode node, PCGRandom& rng) {
-    Shuffle(node.children.begin(), node.children.end(), rng);
+    nostd::Shuffle(node.children.begin(), node.children.end(), rng);
     for (auto&& child : node.children) {
         DeleteTree(std::move(child), rng);
     }
@@ -203,7 +215,7 @@ void TrimRoot(TreeNode& root, size_t max_size, PCGRandom& rng) {
     if (root.children.Size() <= max_size) {
         return;
     }
-    Shuffle(root.children.begin(), root.children.end(), rng);
+    nostd::Shuffle(root.children.begin(), root.children.end(), rng);
     root.children.Resize(max_size);
 }
 
@@ -245,7 +257,7 @@ void TestTree(PCGRandom& rng) {
     }
 }
 
-extern "C" [[noreturn]] void Main() {
+int Main(int, char**, char**) {
     PCGRandom rng{424243};
 
     RUN_TEST(TestWorks, rng);
@@ -254,5 +266,5 @@ extern "C" [[noreturn]] void Main() {
     RUN_TEST(TestRepeatedAllocations, rng);
     RUN_TEST(TestTree, rng);
 
-    Exit(0);
+    return 0;
 }

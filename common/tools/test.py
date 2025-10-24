@@ -13,10 +13,13 @@ try:
 except ImportError:
     def cache(func):
         return func
-from typing import Optional, Any, cast, Union
+from typing import Optional, Any, cast, Union, Tuple, List
 import difflib
 import shutil
 import resource
+import ctypes
+import ctypes.util
+import hashlib
 
 repo_root = Path(os.path.realpath(__file__)).parent.parent.parent
 problem_dir = os.getcwd()
@@ -169,7 +172,12 @@ def ignore_spaces_checker(res: bytes, correct: bytes):
     res_s = res.decode().split()
     cmp_s = correct.decode().split()
     if res_s != cmp_s:
-        raise RuntimeError(f"Output missmatched on test {test}. Check \"output\" file")
+        context = ""
+        if len(res_s) <= 100 and len(cmp_s) <= 100:
+            context = f"Expected: {cmp_s}, actual: {res_s}"
+        msg = f"Output missmatched on test {test}.{context}"\
+            " Check \"run/output\" file for more details"
+        raise RuntimeError(msg)
 
 
 def ignore_checker(res: bytes, correct: bytes):
@@ -205,7 +213,8 @@ def run_solution(input_file: Path, correct_file: Path, inf_file: Path, cmd: str,
                  output_file: Optional[str], env_add: Optional[dict[str, str]],
                  interactor: Union[Path, str, None], initializer: Optional[str], user: Optional[str],
                  meta: dict[str, Any], is_pipeline: bool, dirent: Path, static_copy: bool, input_filename: str,
-                 checker: Union[Path, str], may_fail_local: list[str], skip_tests: bool, run_initializer_till_end: bool) -> bytes:
+                 checker: Union[Path, str], may_fail_local: list[str], skip_tests: bool,
+                 run_initializer_till_end: bool, ans_checksum: str) -> bytes:
     input_file = input_file.absolute()
     correct_file = correct_file.absolute()
     inf_file = inf_file.absolute()
@@ -223,9 +232,10 @@ def run_solution(input_file: Path, correct_file: Path, inf_file: Path, cmd: str,
     else:
         full_cmd = full_cmd_origin
     print(shlex.join(full_cmd), flush=True)
-    env = os.environ
+    env = os.environ.copy()
+    if meta.get('nuke_environ', False):
+        env = {}
     if env_add:
-        env = env.copy()
         if meta.get('enable_subst', False):
             env.update((key, val.replace('${problem.problem_dir}', problem_dir)) for key, val in env_add.items())
         else:
@@ -240,8 +250,8 @@ def run_solution(input_file: Path, correct_file: Path, inf_file: Path, cmd: str,
         'start_new_session': True,  # Isolate process
         'env': env,
     }
-    if 'max_process_count' in meta and is_pipeline:
-        m = int(cast(str, meta.get('max_process_count')))
+    if (proc_count := meta.get('max_process_count')) is not None and is_pipeline:
+        m = int(cast(str, proc_count))
 
         def preexec_fn():
             print(resource.getrlimit(resource.RLIMIT_NPROC), file=sys.stderr)
@@ -290,7 +300,7 @@ def run_solution(input_file: Path, correct_file: Path, inf_file: Path, cmd: str,
                 res, err = p.communicate()
                 if meta.get('check_stderr', False):
                     res = err
-        if not check_exit_code(p.returncode, meta.get('exit_code', '0')):
+        if checker != 'ignore' and not check_exit_code(p.returncode, meta.get('exit_code', '0')):
             if str(test) not in may_fail_local:
                 print(res)
                 raise RuntimeError(f'Solution failed with code {p.returncode} on test {input_file}, expected: {meta.get("exit_code", "0")}')
@@ -338,6 +348,9 @@ def run_solution(input_file: Path, correct_file: Path, inf_file: Path, cmd: str,
         if output_file:
             os.remove(output_file)
 
+    current_ans_checksum = calculate_checksum(correct_file)
+    if current_ans_checksum != ans_checksum:
+        raise RuntimeError("Test output tampering detected")
     after_children_user = os.times().children_user
     real_time_limit = meta.get('time_limit', float(os.environ.get('EJUDGE_REAL_TIME_LIMIT_MS', 1.)))
     if after_children_user - before_children_user > real_time_limit:
@@ -345,6 +358,15 @@ def run_solution(input_file: Path, correct_file: Path, inf_file: Path, cmd: str,
             raise RuntimeError(f'Time limit exceed: {after_children_user - before_children_user} > {real_time_limit} secs')
         else:
             print('ERROR:', f'Time limit exceed: {after_children_user - before_children_user} > {real_time_limit} secs')
+
+    children = find_children()
+    if len(children) > 0:
+        limit = 5
+        raise RuntimeError(
+            f"Found {len(children)} orphan processes. First {min(len(children), limit)} "
+            f"of them are: {children[:limit]}"
+        )
+
     return res
 
 
@@ -377,10 +399,7 @@ def parse_inf_file(f):
                 raise RuntimeError("Duplicated params")
             res[key] = val
         elif key == 'environ' or key == 'compiler_env':
-            key = 'environ'
-            if key not in res:
-                res[key] = {}
-            parse_env(val, res[key])
+            parse_env(val, res.setdefault('environ', {}))
         elif key == 'interactor_env':
             if key not in res:
                 res[key] = {}
@@ -400,7 +419,7 @@ def parse_inf_file(f):
         else:
             raise RuntimeError(f"Unknown inf param {key} = {val}")
 
-    flags = {'enable_subst', 'check_stderr'}
+    flags = {'enable_subst', 'check_stderr', 'nuke_environ'}
 
     for line in f.readlines():
         line = line.strip()
@@ -417,6 +436,49 @@ def parse_inf_file(f):
         else:
             raise RuntimeError(f"Unknown param '{line}'")
     return res
+
+
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+PR_SET_CHILD_SUBREAPER = 36
+
+
+def set_child_subreaper():
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+
+
+def read_proc(pid: int) -> Tuple[int, List[str]]:
+    with open(f"/proc/{pid}/stat", "rb") as f:
+        s = f.read()
+    r = s.rfind(b')')
+    fields = s[r + 2:].split()
+    ppid = int(fields[1])
+
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        cmd = f.read()
+    cmd = list(map(bytes.decode, cmd.split(b"\0")))
+    return ppid, cmd
+
+
+def find_children(parent=os.getpid()) -> List[Tuple[int, List[str]]]:
+    children = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        try:
+            ppid, cmd = read_proc(pid)
+        except Exception:
+            continue
+        if ppid == parent:
+            children.append((pid, cmd))
+    return children
+
+
+def calculate_checksum(file: Path) -> str:
+    with open(file, 'rb') as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 parser = argparse.ArgumentParser()
@@ -443,14 +505,18 @@ if is_pipeline:
 else:
     args.user = None
 
+set_child_subreaper()
+
 for cnt in range(args.retests_count):
     print(f"Trying tests #{cnt}")
     tests_cnt = 0
-    for test in sorted(Path('tests').glob('*.dat')):
+    tests = sorted(Path('tests').glob('*.dat'))
+    checksums = list(map(lambda p: calculate_checksum(p.with_suffix('.ans')), tests))
+    for test, checksum in zip(tests, checksums):
         tests_cnt += 1
-        inf = Path(str(test).removesuffix('.dat') + '.inf')
-        ans = Path(str(test).removesuffix('.dat') + '.ans')
-        dirent = Path(str(test).removesuffix('.dat') + '.dir')
+        inf = test.with_suffix('.inf')
+        ans = test.with_suffix('.ans')
+        dirent = test.with_suffix('.dir')
         static = Path('static')
         if static.is_dir():
             if dirent.is_dir():
@@ -468,7 +534,7 @@ for cnt in range(args.retests_count):
             return run_solution(test, ans, inf, args.run_cmd, meta.get('params', ''), args.output_file, meta.get('environ'),
                                 args.interactor, args.initializer, args.user, meta, is_pipeline, dirent, args.static_copy,
                                 args.input_filename, args.checker, args.may_fail_local, skip_tests=args.prepare_answers,
-                                run_initializer_till_end=args.initializer_run_till_end)
+                                run_initializer_till_end=args.initializer_run_till_end, ans_checksum=checksum)
 
         for i in range(args.retries_count):
             try:
