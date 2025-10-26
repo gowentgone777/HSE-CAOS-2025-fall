@@ -26,12 +26,12 @@ const char* slicer(const char** envp) {
     return pathh;
 }
 
-void copy(char* buf, const char* cpy, size_t cpy_len, const char* file) {
+void copy(char* buf, const char* cpy, int cpy_len, const char* file) {
     if (cpy_len == 0) {
         buf[0] = '.';
         cpy_len = 1;
     } else {
-        for (size_t i = 0; i < cpy_len; i++) {
+        for (int i = 0; i < cpy_len; i++) {
             buf[i] = cpy[i];
         }
     }
