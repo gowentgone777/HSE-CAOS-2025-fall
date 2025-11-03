@@ -4,6 +4,16 @@
 .section .text
 
 .global Deref
+
 Deref:
-    // TODO: your code here.
+    mov rax, rdi
+for_:
+    test rsi, rsi
+    jz finish
+    
+    mov rax, [rax]
+    dec rsi
+    jmp for_
+    
+finish:
     ret
