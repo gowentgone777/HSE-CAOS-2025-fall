@@ -13,7 +13,6 @@ TreeSum:
     push rbx
     mov rbx, rdi
     mov rbp, [rbx]
-    
     mov rdi, [rbx + 8]
     call TreeSum
     add rbp, rax
