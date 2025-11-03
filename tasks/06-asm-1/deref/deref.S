@@ -10,7 +10,6 @@ Deref:
 for_:
     test rsi, rsi
     jz finish
-    
     mov rax, [rax]
     dec rsi
     jmp for_
