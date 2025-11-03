@@ -5,10 +5,26 @@
 
 .global ArgSumShort
 ArgSumShort:
-    // TODO: your code here.
+    push r12
+    mov rax, rdi
+    add rax, [rsi]
+    mov r12, [rdx]
+    mov r12, [r12]
+    add rax, r12
+    pop r12
     ret
 
+
+
 .global ArgSumLong
+
 ArgSumLong:
-    // TODO: your code here.
+    push r12
+    mov rax, r9
+    mov r10, [rsp+16]
+    add rax, [r10]
+    mov r12, [rsp+24]
+    mov r12, [r12]
+    add rax, [r12]
+    pop r12
     ret
