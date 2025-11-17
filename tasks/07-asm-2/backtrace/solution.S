@@ -2,10 +2,7 @@
 .section .note.GNU-stack
 
 .text
-.extern puts
-.extern foo
-.extern bar
-.extern main
+.extern puts, foo, bar, main
 .global print_tb
 
 print_tb:
