@@ -4,8 +4,8 @@ use std::{
     ffi::{OsStr, OsString},
     fs, iter,
     path::{Path, PathBuf},
-    process,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
         BuildProfile, ForbiddenPatterns, ForbiddenPatternsGroup, ReportScore, RunCmd, TaskContext,
         TestStep,
     },
-    util::{ClangFmtRunner, CommandRunnerExt, ManytaskClient, PathExt},
+    util::{ClangFmtRunner, ManytaskClient, PathExt},
 };
 use annotate_snippets::{Annotation, AnnotationKind, Group, Level, Renderer, Snippet, renderer};
 use anyhow::{Context, Result, bail};
@@ -40,30 +40,6 @@ pub struct TestArgs {
     /// Run solution in a jail
     #[arg(long)]
     jail: bool,
-}
-
-impl BuildProfile {
-    fn representations(self) -> (&'static str, &'static str, &'static str) {
-        use BuildProfile::*;
-        match self {
-            Release => ("Release", "build_release", "rel"),
-            Debug => ("Debug", "build_debug", "dbg"),
-            ASan => ("Asan", "build_asan", "asan"),
-            TSan => ("Tsan", "build_tsan", "tsan"),
-        }
-    }
-
-    fn cmake_build_type(self) -> &'static str {
-        self.representations().0
-    }
-
-    fn build_dir(self) -> &'static str {
-        self.representations().1
-    }
-
-    fn short(self) -> &'static str {
-        self.representations().2
-    }
 }
 
 impl ForbiddenPatternsGroup {
@@ -96,12 +72,16 @@ struct RepoConfig {
     repo_root: Rc<Path>,
     manytask_url: &'static str,
     tester_token: Option<String>,
-    manytask_course_name: &'static str,
+    manytask_course_name: String,
     default_limits: CommandLimits,
+    disable_fmt_check: bool,
 }
 
 impl RepoConfig {
     fn new(repo_root: Rc<Path>) -> Self {
+        let course_name = std::env::var("MT_COURSE_NAME").unwrap_or("hse-caos-2025".to_string());
+        let disable_fmt_check = std::env::var("DISABLE_FMT_CHECK")
+            .is_ok_and(|s| s == "1" || s == "On" || s == "ON" || s == "YES");
         Self {
             tools: HashMap::from_iter([
                 ("nej-runner", "common/tools/test.py"),
@@ -110,13 +90,14 @@ impl RepoConfig {
             repo_root,
             manytask_url: "https://manytask.hse-caos.org",
             tester_token: std::env::var("TESTER_TOKEN").ok(),
-            manytask_course_name: "hse-caos-2025",
+            manytask_course_name: course_name,
             default_limits: CommandLimits {
                 procs: Some(10),
                 memory_mb: Some(256),
                 wall_time_sec: Some(10),
                 cpu_ms_per_sec: Some(3000),
             },
+            disable_fmt_check,
         }
     }
 
@@ -148,21 +129,9 @@ struct TestContext {
 }
 
 impl TestContext {
-    const INHERIT_VARS: [&str; 4] = ["PATH", "USER", "HOME", "TERM"];
-    const BUILD_TMPFS_SIZE: usize = 1 << 30; // 1 GiB
-
     fn new(args: TestArgs) -> Result<Self> {
-        let repo = gix::discover(".")?;
-
-        let task_abs_path = fs::canonicalize(".")?;
-        let repo_root = repo
-            .workdir()
-            .context("failed to get working directory")?
-            .canonicalize()?;
-        let repo_root = Rc::<Path>::from(repo_root);
-        let repo_config = RepoConfig::new(Rc::clone(&repo_root));
-
-        let task_context = TaskContext::new(&task_abs_path, Rc::clone(&repo_root))?;
+        let (task_context, repo) = TaskContext::discover_at(".")?;
+        let repo_config = RepoConfig::new(Rc::clone(&task_context.repo_root));
 
         let manytask_client = if args.report_score {
             let tester_token = repo_config
@@ -184,7 +153,7 @@ impl TestContext {
         Ok(TestContext {
             repo,
             repo_config,
-            repo_root,
+            repo_root: Rc::clone(&task_context.repo_root),
             task_context,
             args,
             manytask_client,
@@ -192,74 +161,9 @@ impl TestContext {
         })
     }
 
-    fn run_cmake(
-        &self,
-        build_dir: &Path,
-        profile: BuildProfile,
-        fresh: bool,
-    ) -> Result<process::ExitStatus> {
-        let mut cmd = CommandBuilder::new("cmake")
-            .inherit_envs(Self::INHERIT_VARS)
-            .inherit_envs(["CXX", "CC"]);
-        if fresh {
-            cmd = cmd.arg("--fresh");
-        }
-        cmd = cmd
-            .arg(format!("-DCMAKE_BUILD_TYPE={}", profile.cmake_build_type()))
-            .arg("-B")
-            .arg(build_dir)
-            .arg("-S")
-            .arg(self.repo_root.as_ref())
-            .with_rw_mount(&*self.repo_root)
-            .with_default_tmpfs_size(Self::BUILD_TMPFS_SIZE)
-            .with_cwd(&*self.repo_root);
-        debug!("Running cmake: {cmd:?}");
-        self.cmd_runner.status_logged(&cmd)
-    }
-
     fn build_target(&self, target: &str, profile: BuildProfile) -> Result<PathBuf> {
-        let build_dir = self.repo_root.join(profile.build_dir());
-        if !build_dir.exists() {
-            debug!(
-                "Build directory {} doesn't exist, creating",
-                build_dir.display()
-            );
-            fs::create_dir(&build_dir)
-                .with_context(|| format!("failed to create {}", build_dir.display()))?;
-            self.run_cmake(&build_dir, profile, false)?;
-        }
-
-        let cpus_str = format!("{}", num_cpus::get());
-        let build = || {
-            let build_cmd = CommandBuilder::new("cmake")
-                .inherit_envs(Self::INHERIT_VARS)
-                .inherit_envs(["CXX", "CC"])
-                .arg("--build")
-                .arg(&build_dir)
-                .arg("--target")
-                .arg(target)
-                .arg("-j")
-                .arg(&cpus_str)
-                .with_rw_mount(&*self.repo_root)
-                .with_default_tmpfs_size(Self::BUILD_TMPFS_SIZE)
-                .with_cwd(&*self.repo_root);
-            debug!("Running build: {build_cmd:?}");
-            self.cmd_runner.status_logged(&build_cmd)
-        };
-
-        let target_path = build_dir.join(target);
-
-        let status = build()?;
-        match status.exit_ok() {
-            Ok(()) => return Ok(target_path),
-            Err(e) => warn!("Failed to build target: {e}. Going to re-run cmake"),
-        }
-
-        self.run_cmake(&build_dir, profile, true)?;
-
-        build()?.exit_ok().context("running cmake")?;
-
-        Ok(target_path)
+        self.task_context
+            .build_target(target, profile, &*self.cmd_runner)
     }
 
     fn run(self) -> Result<()> {
@@ -350,7 +254,7 @@ impl TestContext {
 
         let bin = args.first().context("no cmd was given")?;
 
-        let cmd = {
+        let limits = {
             let mut limits = self.repo_config.default_limits.update_with(cfg.limits);
             let memory_multiplier = match profile {
                 // https://clang.llvm.org/docs/AddressSanitizer.html#limitations
@@ -365,19 +269,41 @@ impl TestContext {
                 );
                 limits.memory_mb = limits.memory_mb.map(|m| m * memory_multiplier);
             }
-
-            CommandBuilder::new(bin)
-                .args(&args[1..])
-                // TODO: Move to config
-                .inherit_envs(Self::INHERIT_VARS)
-                .with_envs(cfg.extra_env.iter())
-                .with_limits(limits)
-                .with_ro_mount(&*self.repo_root)
-                .with_rw_mount(self.task_context.full_path())
-                .with_cwd(self.task_context.full_path())
+            limits
         };
 
-        self.cmd_runner.status(&cmd)?.exit_ok()?;
+        let cmd = CommandBuilder::new(bin)
+            .args(&args[1..])
+            // TODO: Move to config
+            .inherit_envs(TaskContext::INHERIT_VARS)
+            .with_envs(cfg.extra_env.iter())
+            .with_limits(limits)
+            .with_ro_mount(&*self.repo_root)
+            .with_rw_mount(self.task_context.full_path())
+            .with_cwd(self.task_context.full_path());
+
+        let start = Instant::now();
+        let status = if cfg.isolate {
+            self.cmd_runner.status(&cmd)
+        } else {
+            NativeCommandRunner.status(&cmd)
+        }?;
+
+        match status.exit_ok() {
+            Ok(()) => {}
+            Err(e) => {
+                let elapsed = start.elapsed();
+                if let Some(wtl) = limits.wall_time_sec
+                    && elapsed >= Duration::from_secs(wtl as u64) - Duration::from_millis(100)
+                {
+                    Err(e).context(format!(
+                        "execution time was {elapsed:?}, likely time limit exceeded"
+                    ))?
+                } else {
+                    Err(e)?
+                }
+            }
+        };
 
         Ok(())
     }
@@ -414,16 +340,20 @@ impl TestContext {
             return Ok(());
         };
 
-        const COMMIT_TS_VAR: &str = "CI_PIPELINE_CREATED_AT";
-        let commit_time =
-            std::env::var(COMMIT_TS_VAR).with_context(|| format!("no {COMMIT_TS_VAR} variable"))?;
+        const SUBMIT_TS_VAR: &str = "CI_PIPELINE_CREATED_AT";
+        const SUBMIT_TS_OVERRIDE: &str = "SUBMIT_TS";
+        let commit_time = std::env::var(SUBMIT_TS_OVERRIDE)
+            .or_else(|_| std::env::var(SUBMIT_TS_VAR))
+            .with_context(|| {
+                format!("neither {SUBMIT_TS_OVERRIDE} nor {SUBMIT_TS_VAR} variable was specified")
+            })?;
         let commit_ts = DateTime::parse_from_rfc3339(&commit_time)
             .with_context(|| format!("failed to parse {commit_time}"))?;
 
         info!("Reporting score for user {user}");
 
         client.report_score_with_retries(
-            self.repo_config.manytask_course_name,
+            &self.repo_config.manytask_course_name,
             &user,
             &cfg.task,
             commit_ts,
@@ -562,6 +492,10 @@ impl TestContext {
     fn check_format(&self) -> Result<()> {
         if self.args.build_only {
             info!("Running in build-only mode. Formatting wouldn't be checked");
+            return Ok(());
+        }
+        if self.repo_config.disable_fmt_check {
+            info!("Not checking formatting");
             return Ok(());
         }
         let solution_files = self.task_context.find_editable_files()?;
