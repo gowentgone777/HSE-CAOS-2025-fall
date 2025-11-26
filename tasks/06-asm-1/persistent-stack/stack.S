@@ -12,7 +12,7 @@ done_null:
 DecRef:
     test rdi, rdi
     jz done_without_push
-    push rbx    
+    push rbx
 loop_dec_start: 
     dec qword ptr [rdi + 8]
     jnz dec_done
@@ -39,7 +39,7 @@ Push:
     test rax, rax
     jz fake_push
     mov qword ptr [rax], rbx
-    mov qword ptr [rax + 8], 1
+    mov qword ptr [rax + 8], 1 #ref cnt
     mov qword ptr [rax + 16], r12
     test rbx, rbx
     jz fake_push
