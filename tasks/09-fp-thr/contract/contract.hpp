@@ -1,11 +1,21 @@
 #pragma once
 
 #include <utility>
-
-#include <unused.hpp>  // TODO: remove before flight.
+#include <mutex>
+#include <optional>
+#include <condition_variable>
 
 template <class T>
 struct Future;
+
+
+template <class T>
+struct Contract {
+    std::mutex mu;
+    bool closed =false;
+    std::condition_variable cv_;
+    std::optional<T> val;
+};
 
 template <class T>
 struct Promise {
@@ -19,10 +29,14 @@ struct Promise {
     Promise& operator=(Promise&&) = default;
 
     void Set(T value) && {
-        UNUSED(value);  // TODO: remove before flight.
+        std::unique_lock<std::mutex> lock(st_->mu);
+        st_->val = std::move(value);
+        st_->closed = true;
     }
 
   private:
+    std::shared_ptr<Contract<T>> st_ {};
+
 };
 
 template <class T>
@@ -37,16 +51,19 @@ struct Future {
     Future& operator=(Future&&) = default;
 
     T Get() && {
-        // TODO: your code here.
-        throw "TODO";
+        std::unique_lock<std::mutex> lock(st_->mu);
+        st_->cv_.wait(lock, [this] {
+            return st_->closed;
+        });
+        return std::move(st_->val.value());
     }
 
   private:
-    // TODO: your code here.
+    std::shared_ptr<Contract<T>> st_ {};
 };
 
 template <class T>
 std::pair<Future<T>, Promise<T>> CreateContract() {
-    // TODO: your code here.
-    throw "TODO";
+    auto contract = std::make_shared<Contract<T>>();
+    return {Future<T>(contract), Promise<T>(contract)};
 }
