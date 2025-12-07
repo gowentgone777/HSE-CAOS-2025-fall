@@ -1,23 +1,38 @@
 #pragma once
 
+#include <condition_variable>
+#include <mutex>
 #include <optional>
-
-#include <unused.hpp>  // TODO: remove before flight.
-// TODO: your code here.
+#include <queue>
 
 template <class T>
 struct Queue {
     void Push(T value) {
-        UNUSED(value);  // TODO: remove before flight.
+        std::lock_guard<std::mutex> lock(mu);
+        q.push(std::move(value));
+        cv_.notify_one();
     }
 
     std::optional<T> Pop() {
-        return std::nullopt;  // TODO: remove before flight.
+        std::unique_lock<std::mutex> lock(mu);
+        cv_.wait(lock, [this]() { return !q.empty() || closed; });
+        if (q.empty()) {
+            return std::nullopt;
+        }
+        T value = std::move(q.front());
+        q.pop();
+        return value;
     }
 
     void Close() {
+        std::lock_guard<std::mutex> lock(mu);
+        closed = true;
+        cv_.notify_all();
     }
 
   private:
-    // TODO: your code here.
+    std::queue<T> q;
+    bool closed = false;
+    std::mutex mu;
+    std::condition_variable cv_;
 };
