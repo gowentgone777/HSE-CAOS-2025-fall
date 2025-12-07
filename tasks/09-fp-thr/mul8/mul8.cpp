@@ -8,7 +8,7 @@ void SatMul8(float* f) {
     unsigned int sign = value & 0x80000000;
     unsigned int exp = (value >> 23) & 0xFF;
     unsigned int mnt = value & 0x007FFFFF;
-
+    //
     if (exp == 0xFF || (exp == 0 && mnt == 0)) {
         return;
     }
