@@ -15,9 +15,7 @@ struct Queue {
 
     std::optional<T> Pop() {
         std::unique_lock<std::mutex> lock(mu);
-        cv_.wait(lock, [this]() {
-            return !q.empty() || closed;
-        });
+        cv_.wait(lock, [this]() { return !q.empty() || closed; });
         if (q.empty()) {
             return std::nullopt;
         }
