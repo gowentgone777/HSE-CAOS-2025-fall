@@ -28,7 +28,7 @@ struct Limbo {
         height_ = h;
 
         auto it = wait_map_.begin();
-        while (it != wait_map_.end()) {
+        for (; it != wait_map_.end();) {
             if (it->first <= h) {
                 it->second->notify_all();
                 it = wait_map_.erase(it);
