@@ -12,26 +12,39 @@ class CPUTimer {
     };
 
     struct Times {
-        WallClock::duration wall_time;
-        std::chrono::microseconds cpu_utime;
-        std::chrono::microseconds cpu_stime;
+        WallClock::duration wall_time{0};
+        std::chrono::nanoseconds cpu_time{0};
 
-        std::chrono::microseconds TotalCpuTime() const {
-            return cpu_utime + cpu_stime;
+        Times operator+(const Times& other) const {
+            return {
+                .wall_time = wall_time + other.wall_time,
+                .cpu_time = cpu_time + other.cpu_time,
+            };
+        }
+
+        Times& operator+=(const Times& other) {
+            return (*this) = (*this) + other;
+        }
+
+        Times operator-() const {
+            return {
+                .wall_time = -wall_time,
+                .cpu_time = -cpu_time,
+            };
+        }
+
+        Times& operator-=(const Times& other) {
+            return (*this) = (*this) - other;
         }
 
         Times operator-(const Times& other) const {
-            return {
-                .wall_time = wall_time - other.wall_time,
-                .cpu_utime = cpu_utime - other.cpu_utime,
-                .cpu_stime = cpu_stime - other.cpu_stime,
-            };
+            return (*this) + (-other);
         }
     };
 
     explicit CPUTimer(Type type = Type::Process);
 
-    Times GetTimes() const;
+    [[nodiscard]] Times GetTimes() const;
 
   private:
     const Type type_;
