@@ -17,7 +17,11 @@ void writeall(int fd, const char* buf, size_t size) {
 }
 
 static void handler(int) noexcept {
-    writeall(STDOUT_FILENO, HANDLER_MESSAGE, strlen(HANDLER_MESSAGE));
+    // writeall(STDOUT_FILENO, HANDLER_MESSAGE, strlen(HANDLER_MESSAGE));
+    ssize_t ret = write(1, HANDLER_MESSAGE, strlen(HANDLER_MESSAGE));
+    if (ret < 0) {
+        return;
+    }
 }
 
 int main() {
