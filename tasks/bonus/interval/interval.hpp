@@ -1,7 +1,7 @@
 #pragma once
 
+#include <algorithm>
 #include <cfenv>
-#include <unused.hpp>  // TODO: remove before flight.
 
 struct Interval {
     Interval(double value = 0) : lower_(value), upper_(value) {
@@ -11,27 +11,63 @@ struct Interval {
     }
 
     Interval operator+(const Interval& other) const {
-        UNUSED(other);  // TODO: remove before flight.
-        return *this;  // TODO: remove before flight.
+        int _ = std::fegetround();
+
+        std::fesetround(FE_DOWNWARD);
+        volatile double lower = lower_ + other.lower_;
+
+        std::fesetround(FE_UPWARD);
+        volatile double upper = upper_ + other.upper_;
+
+        std::fesetround(_);
+        return Interval(lower, upper);
     }
 
     Interval operator-() const {
-        return *this;  // TODO: remove before flight.
+        return Interval(-upper_, -lower_);
     }
 
     Interval operator-(const Interval& other) const {
-        UNUSED(other);  // TODO: remove before flight.
-        return *this;  // TODO: remove before flight.
+        int mode = std::fegetround();
+
+        std::fesetround(FE_DOWNWARD);
+
+        volatile double lower = lower_ - other.upper_;
+
+        std::fesetround(FE_UPWARD);
+        volatile double upper = upper_ - other.lower_;
+
+        std::fesetround(mode);
+        return Interval(lower, upper);
     }
 
     Interval operator*(const Interval& other) const {
-        UNUSED(other);  // TODO: remove before flight.
-        return *this;  // TODO: remove before flight.
+        int mode = std::fegetround();
+
+        std::fesetround(FE_DOWNWARD);
+        volatile double x1 = lower_ * other.lower_;
+        volatile double x2 = lower_ * other.upper_;
+        volatile double x3 = upper_ * other.lower_;
+        volatile double x4 = upper_ * other.upper_;
+        volatile double lower = std::min({x1, x2, x3, x4});
+
+        std::fesetround(FE_UPWARD);
+        volatile double y1 = lower_ * other.lower_;
+        volatile double y2 = lower_ * other.upper_;
+        volatile double y3 = upper_ * other.lower_;
+        volatile double y4 = upper_ * other.upper_;
+        volatile double upper = std::max({y1, y2, y3, y4});
+
+        std::fesetround(mode);
+        return Interval(lower, upper);
     }
 
     Interval operator/(double denom) const {
-        UNUSED(denom);  // TODO: remove before flight.
-        return *this;  // TODO: remove before flight.
+        if (denom > 0) {
+            return Interval(lower_ / denom, upper_ / denom);
+        } else {
+            return Interval(upper_ / denom, lower_ / denom);
+        }
     }
 
     Interval& operator+=(const Interval& other) {
@@ -59,7 +95,6 @@ struct Interval {
     }
 
   private:
-
     double lower_;
     double upper_;
 };
