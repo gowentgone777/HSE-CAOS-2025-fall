@@ -11,7 +11,7 @@ struct Interval {
     }
 
     Interval operator+(const Interval& other) const {
-        int _ = std::fegetround();
+        int mode = std::fegetround();
 
         std::fesetround(FE_DOWNWARD);
         volatile double lower = lower_ + other.lower_;
@@ -19,7 +19,7 @@ struct Interval {
         std::fesetround(FE_UPWARD);
         volatile double upper = upper_ + other.upper_;
 
-        std::fesetround(_);
+        std::fesetround(mode);
         return Interval(lower, upper);
     }
 
