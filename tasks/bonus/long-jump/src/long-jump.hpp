@@ -2,8 +2,18 @@
 
 #include <cstdint>
 
+typedef uint64_t u64;
+
 struct JumpBuf {
-    // TODO: your code here.
+    u64 rsp;
+    u64 rip;
+
+    u64 rbx;
+    u64 rbp;
+    u64 r12;
+    u64 r13;
+    u64 r14;
+    u64 r15;
 };
 
 extern "C" [[gnu::returns_twice]] uint64_t SetJump(JumpBuf* buf);
