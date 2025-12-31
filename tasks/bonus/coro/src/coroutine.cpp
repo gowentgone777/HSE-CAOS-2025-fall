@@ -2,33 +2,34 @@
 
 #include <cstdlib>
 
-#include <unused.hpp>  // TODO: remove before flight.
-
-void Coroutine::Run() {
-    std::abort();  // TODO: remove before flight.
-}
-
 Coroutine::Coroutine(std::function<void(CoroutineHandle)> body, Stack stack)
-{
-    UNUSED(body, stack);  // TODO: remove before flight.
+    : stack_(std::move(stack)), body_(std::move(body)) {
+    SetupMachineContext(&context_, stack_.End(), this);
 }
 
 std::unique_ptr<Coroutine>
 Coroutine::Create(std::function<void(CoroutineHandle)> body,
                   size_t stack_pages) {
-    UNUSED(body, stack_pages);  // TODO: remove before flight.
-    return nullptr;  // TODO: remove before flight.
+    Stack stack = Stack::Allocate(stack_pages);
+    return std::unique_ptr<Coroutine>(
+        new Coroutine(std::move(body), std::move(stack)));
 }
 
-void Coroutine::Suspend() {
-    // TODO: your code here.
+void Coroutine::Run() {
+    body_(this);
+    done = true;
+    SwitchMachineContext(&context_, &call_ctx_);
+    std::abort();
 }
 
 void Coroutine::Resume() {
-    // TODO: your code here.
+    SwitchMachineContext(&call_ctx_, &context_);
+}
+
+void Coroutine::Suspend() {
+    SwitchMachineContext(&context_, &call_ctx_);
 }
 
 bool Coroutine::IsFinished() const {
-    // TODO: your code here.
-    return true;  // TODO: remove before flight.
+    return done;
 }

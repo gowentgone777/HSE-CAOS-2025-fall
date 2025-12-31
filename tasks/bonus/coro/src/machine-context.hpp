@@ -3,7 +3,7 @@
 #include <runnable.hpp>
 
 struct MachineContext {
-    // TODO: your code here.
+    void* rsp = nullptr;  // можно и аналогично long-jump hi sigsegv
 };
 
 extern "C" void SwitchMachineContext(MachineContext* from,

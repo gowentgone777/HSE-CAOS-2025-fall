@@ -1,5 +1,4 @@
 #include <stack.hpp>
-#include <unused.hpp>  // TODO: remove before flight.
 
 #include <cassert>
 #include <sys/mman.h>
@@ -7,10 +6,15 @@
 constexpr size_t kPageSize = 4096;
 
 Stack Stack::Allocate(size_t pages) {
-    UNUSED(pages, kPageSize);  // TODO: remove before flight.
-    return {};  // TODO: remove before flight.
+    size_t len = (pages + 1) * kPageSize;
+    void* ptr = mmap(0, len, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(ptr, kPageSize, PROT_NONE);
+    return Stack(ptr, len);
 }
 
 Stack::~Stack() {
-    // TODO: your code here.
+    if (!IsEmpty()) {
+        munmap(ptr_, len_);
+    }
 }

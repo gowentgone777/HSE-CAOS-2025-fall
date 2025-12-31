@@ -32,5 +32,9 @@ class Coroutine final : IRunnable {
   private:
     [[noreturn]] void Run() final;
 
-    // TODO: your code here.
+    MachineContext context_;
+    MachineContext call_ctx_;
+    Stack stack_;
+    std::function<void(CoroutineHandle)> body_;
+    bool done = false;
 };
