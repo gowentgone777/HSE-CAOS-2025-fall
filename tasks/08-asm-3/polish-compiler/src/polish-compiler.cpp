@@ -1,235 +1,231 @@
 #include <polish-compiler.hpp>
 
-#include <overload.hpp>
-
 #include <cstring>
 #include <sys/mman.h>
-#include <vector>
 
 struct PolishCompiler::Impl {
-    std::vector<void*> pages_;
-    std::vector<size_t> sizes_;
+    static const size_t MAX_POOL = 16 * 1024 * 1024;
+    uint8_t* pool = nullptr;
+    uint8_t* stack_reg = nullptr;
+
+    Impl() {
+        pool = static_cast<uint8_t*>(mmap(0, MAX_POOL,
+                                          PROT_READ | PROT_WRITE | PROT_EXEC,
+                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        stack_reg = pool;
+    }
 
     ~Impl() {
-        for (size_t i = 0; i < pages_.size(); i++) {
-            munmap(pages_[i], sizes_[i]);
-        }
+        munmap(pool, MAX_POOL);
+    }
+
+    void Emit64(uint64_t val) {
+        std::memcpy(stack_reg, &val, 8);
+        stack_reg += 8;
+    }
+
+    void Emit32(uint32_t val) {
+        std::memcpy(stack_reg, &val, 4);
+        stack_reg += 4;
     }
 
     void* Compile(std::span<const PolishOp> program, size_t nargs) {
-        int64_t stack_size = static_cast<int64_t>(nargs);
 
+        int64_t stack_size = static_cast<int64_t>(nargs);
         for (const auto& op : program) {
-            bool valid = std::visit(
-                Overload{
-                    [&stack_size](BinaryOp) {
-                        if (stack_size < 2) {
-                            return false;
-                        }
-                        stack_size--;
-                        return true;
-                    },
-                    [&stack_size](Duplicate op) {
-                        if (static_cast<int64_t>(op.from) >= stack_size) {
-                            return false;
-                        }
-                        stack_size++;
-                        return true;
-                    },
-                    [&stack_size](Push) {
-                        stack_size++;
-                        return true;
-                    },
-                    [&stack_size](Pop) {
-                        if (stack_size < 1) {
-                            return false;
-                        }
-                        stack_size--;
-                        return true;
-                    },
-                    [&stack_size](Swap) {
-                        if (stack_size < 2) {
-                            return false;
-                        }
-                        return true;
-                    },
-                    [&stack_size](TraceElement op) {
-                        if (static_cast<int64_t>(op.index) >= stack_size) {
-                            return false;
-                        }
-                        return true;
-                    },
-                },
-                op);
-            if (!valid) {
+            switch (op.index()) {
+            case 0:
+                if (stack_size < 2) {
+                    return nullptr;
+                }
+                --stack_size;
+                break;
+            case 1:
+                if ((int64_t)std::get<1>(op).from >= stack_size) {
+                    return nullptr;
+                }
+                ++stack_size;
+                break;
+            case 2:
+                ++stack_size;
+                break;
+            case 3:
+                if (stack_size < 1) {
+                    return nullptr;
+                }
+                --stack_size;
+                break;
+            case 4:
+                if (stack_size < 2) {
+                    return nullptr;
+                }
+                break;
+            case 5:
+                if ((int64_t)std::get<5>(op).index >= stack_size) {
+                    return nullptr;
+                }
+                break;
+            default:
                 return nullptr;
             }
         }
-
         if (stack_size != 1) {
             return nullptr;
         }
 
-        std::vector<uint8_t> code;
+        uint8_t* start = stack_reg;
 
-        auto emit = [&code](std::initializer_list<uint8_t> bytes) {
-            for (uint8_t b : bytes) {
-                code.push_back(b);
+        static constexpr uint8_t push_reg[][2] = {{0x57, 0},    {0x56, 0},
+                                                  {0x52, 0},    {0x51, 0},
+                                                  {0x41, 0x50}, {0x41, 0x51}};
+        static constexpr uint8_t push_lens[] = {1, 1, 1, 1, 2, 2};
+
+        for (size_t i = 0; i < nargs; ++i) {
+            *stack_reg++ = push_reg[i][0];
+            if (push_lens[i] == 2) {
+                *stack_reg++ = push_reg[i][1];
             }
-        };
+        }
 
-        auto emit_bytes = [&code](const uint8_t* bytes, size_t len) {
-            for (size_t i = 0; i < len; i++) {
-                code.push_back(bytes[i]);
+        if (nargs > 0) {
+            *stack_reg++ = 0x58;
+        }
+
+        size_t stack_depth = (nargs > 0) ? nargs - 1 : 0;
+        size_t i = 0;
+
+        while (i < program.size()) {
+            const auto& op = program[i];
+
+            switch (op.index()) {
+            case 0: {
+                switch (std::get<0>(op).kind) {
+                case BinaryOp::Add:
+                    std::memcpy(stack_reg, "\x48\x03\x04\x24\x48\x83\xC4\x08",
+                                8);
+                    stack_reg += 8;
+                    break;
+                case BinaryOp::Sub:
+                    std::memcpy(stack_reg,
+                                "\x48\x8B\x0C\x24"
+                                "\x48\x29\xC1"
+                                "\x48\x89\xC8"
+                                "\x48\x83\xC4\x08",
+                                14);
+                    stack_reg += 14;
+                    break;
+                case BinaryOp::Mult:
+                    std::memcpy(stack_reg,
+                                "\x48\x0F\xAF\x04\x24\x48\x83\xC4\x08", 9);
+                    stack_reg += 9;
+                    break;
+                }
+                --stack_depth;
+                break;
             }
-        };
+            case 1: {
+                const auto& cop = std::get<1>(op);
+                *stack_reg++ = 0x50;
+                ++stack_depth;
+                if (cop.from > 0) {
+                    uint32_t offset = cop.from * 8;
+                    if (offset < 128) {
+                        *stack_reg++ = 0x48;
+                        *stack_reg++ = 0x8B;
+                        *stack_reg++ = 0x44;
+                        *stack_reg++ = 0x24;
+                        *stack_reg++ = (uint8_t)offset;
+                    } else {
+                        *stack_reg++ = 0x48;
+                        *stack_reg++ = 0x8B;
+                        *stack_reg++ = 0x84;
+                        *stack_reg++ = 0x24;
+                        Emit32(offset);
+                    }
+                }
+                break;
+            }
+            case 2: {
+                const auto& push = std::get<2>(op);
+                if (stack_depth > 0 || nargs > 0) {
+                    *stack_reg++ = 0x50;
+                    ++stack_depth;
+                }
+                *stack_reg++ = 0xB8;
+                Emit32(push.value);
+                break;
+            }
+            case 3: {
+                if (stack_depth > 0) {
+                    *stack_reg++ = 0x58;
+                    --stack_depth;
+                }
+                break;
+            }
+            case 4: {
+                std::memcpy(stack_reg,
+                            "\x48\x8B\x0C\x24"
+                            "\x48\x89\x04\x24"
+                            "\x48\x89\xC8",
+                            11);
+                stack_reg += 11;
+                break;
+            }
+            case 5: {
+                const auto& trace = std::get<5>(op);
+                *stack_reg++ = 0x50;
+                bool align = ((stack_depth + 1) % 2) == 0;
 
-        const uint8_t* push_regs[] = {
-            (const uint8_t*)"\x57",     (const uint8_t*)"\x56",
-            (const uint8_t*)"\x52",     (const uint8_t*)"\x51",
-            (const uint8_t*)"\x41\x50", (const uint8_t*)"\x41\x51",
-        };
-        const size_t push_reg_lens[] = {1, 1, 1, 1, 2, 2};
+                if (align) {
+                    std::memcpy(stack_reg, "\x48\x83\xEC\x08", 4);
+                    stack_reg += 4;
+                }
 
-        for (size_t i = 0; i < nargs; i++) {
-            emit_bytes(push_regs[i], push_reg_lens[i]);
+                uint32_t offset = trace.index * 8;
+                if (align) {
+                    offset += 8;
+                }
+                if (offset == 0) {
+                    std::memcpy(stack_reg, "\x48\x8B\x34\x24", 4);
+                    stack_reg += 4;
+                } else if (offset < 128) {
+                    *stack_reg++ = 0x48;
+                    *stack_reg++ = 0x8B;
+                    *stack_reg++ = 0x74;
+                    *stack_reg++ = 0x24;
+                    *stack_reg++ = (uint8_t)offset;
+                } else {
+                    *stack_reg++ = 0x48;
+                    *stack_reg++ = 0x8B;
+                    *stack_reg++ = 0xB4;
+                    *stack_reg++ = 0x24;
+                    Emit32(offset);
+                }
+
+                *stack_reg++ = 0x48;
+                *stack_reg++ = 0xBF;
+                Emit64((uint64_t)trace.data);
+
+                *stack_reg++ = 0x48;
+                *stack_reg++ = 0xB8;
+                Emit64((uint64_t)trace.trace_fn);
+                std::memcpy(stack_reg, "\xFF\xD0", 2);
+                stack_reg += 2;
+
+                if (align) {
+                    std::memcpy(stack_reg, "\x48\x83\xC4\x08", 4);
+                    stack_reg += 4;
+                }
+
+                *stack_reg++ = 0x58;
+                break;
+            }
+            }
+            ++i;
         }
 
-        size_t current_stack_size = nargs;
-
-        for (const auto& op : program) {
-            std::visit(
-                Overload{
-                    [&](BinaryOp op) {
-                        current_stack_size--;
-                        switch (op.kind) {
-                        case BinaryOp::Add:
-                            emit({0x58});
-                            emit({0x48, 0x01, 0x04, 0x24});
-                            break;
-                        case BinaryOp::Sub:
-                            emit({0x58});
-                            emit({0x48, 0x29, 0x04, 0x24});
-                            break;
-                        case BinaryOp::Mult:
-                            emit({0x58});
-                            emit({0x5a});
-                            emit({0x48, 0xf7, 0xe2});
-                            emit({0x50});
-                            break;
-                        }
-                    },
-                    [&](Duplicate op) {
-                        current_stack_size++;
-                        size_t offset = op.from * 8;
-                        if (offset == 0) {
-                            emit({0x48, 0x8b, 0x04, 0x24});
-                        } else if (offset < 128) {
-                            emit({0x48, 0x8b, 0x44, 0x24,
-                                  static_cast<uint8_t>(offset)});
-                        } else {
-                            emit({0x48, 0x8b, 0x84, 0x24});
-                            uint32_t off32 = static_cast<uint32_t>(offset);
-                            emit({static_cast<uint8_t>(off32),
-                                  static_cast<uint8_t>(off32 >> 8),
-                                  static_cast<uint8_t>(off32 >> 16),
-                                  static_cast<uint8_t>(off32 >> 24)});
-                        }
-                        emit({0x50});
-                    },
-                    [&](Push op) {
-                        current_stack_size++;
-                        if (op.value <= 0x7FFFFFFF) {
-                            emit({0x68});
-                            emit({static_cast<uint8_t>(op.value),
-                                  static_cast<uint8_t>(op.value >> 8),
-                                  static_cast<uint8_t>(op.value >> 16),
-                                  static_cast<uint8_t>(op.value >> 24)});
-                        } else {
-                            emit({0xb8});
-                            emit({static_cast<uint8_t>(op.value),
-                                  static_cast<uint8_t>(op.value >> 8),
-                                  static_cast<uint8_t>(op.value >> 16),
-                                  static_cast<uint8_t>(op.value >> 24)});
-                            emit({0x50});
-                        }
-                    },
-                    [&](Pop) {
-                        current_stack_size--;
-                        emit({0x48, 0x83, 0xc4, 0x08});
-                    },
-                    [&](Swap) {
-                        emit({0x58});
-                        emit({0x48, 0x87, 0x04, 0x24});
-                        emit({0x50});
-                    },
-                    [&](TraceElement op) {
-                        bool need_align = (current_stack_size % 2 == 0);
-                        size_t offset = op.index * 8;
-                        if (need_align) {
-                            offset += 8;
-                        }
-
-                        if (need_align) {
-                            emit({0x48, 0x83, 0xec, 0x08});
-                        }
-
-                        emit({0x48, 0xbf});
-                        uint64_t data_addr =
-                            reinterpret_cast<uint64_t>(op.data);
-                        for (int i = 0; i < 8; i++) {
-                            code.push_back(
-                                static_cast<uint8_t>(data_addr >> (i * 8)));
-                        }
-
-                        if (offset == 0) {
-                            emit({0x48, 0x8b, 0x34, 0x24});
-                        } else if (offset < 128) {
-                            emit({0x48, 0x8b, 0x74, 0x24,
-                                  static_cast<uint8_t>(offset)});
-                        } else {
-                            emit({0x48, 0x8b, 0xb4, 0x24});
-                            uint32_t off32 = static_cast<uint32_t>(offset);
-                            emit({static_cast<uint8_t>(off32),
-                                  static_cast<uint8_t>(off32 >> 8),
-                                  static_cast<uint8_t>(off32 >> 16),
-                                  static_cast<uint8_t>(off32 >> 24)});
-                        }
-
-                        emit({0x48, 0xb8});
-                        uint64_t fn_addr =
-                            reinterpret_cast<uint64_t>(op.trace_fn);
-                        for (int i = 0; i < 8; i++) {
-                            code.push_back(
-                                static_cast<uint8_t>(fn_addr >> (i * 8)));
-                        }
-                        emit({0xff, 0xd0});
-                        if (need_align) {
-                            emit({0x48, 0x83, 0xc4, 0x08});
-                        }
-                    },
-                },
-                op);
-        }
-
-        emit({0x58});
-        emit({0xc3});
-
-        size_t page_size = 4096;
-        size_t alloc_size =
-            ((code.size() + page_size - 1) / page_size) * page_size;
-        void* mem =
-            mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE | PROT_EXEC,
-                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (mem == MAP_FAILED) {
-            return nullptr;
-        }
-
-        memcpy(mem, code.data(), code.size());
-        pages_.push_back(mem);
-        sizes_.push_back(alloc_size);
-
-        return mem;
+        *stack_reg++ = 0xC3;
+        return start;
     }
 };
 
